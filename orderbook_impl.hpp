@@ -176,7 +176,8 @@ AckTrades OrderBook<BidContainer, AskContainer>::processOversizedCross(const Mes
       remainder -= tradeSize;
 
     } else {
-      remainder = 0;
+      // No more liquidity available - break out of loop to post remainder
+      break;
     }
   }
 
@@ -249,7 +250,8 @@ AckTrades OrderBook<BidContainer, AskContainer>::processOversizedCross(
       remainder -= tradeSize;
 
     } else {
-      remainder = 0;
+      // No more liquidity available - break out of loop to post remainder
+      break;
     }
   }
 

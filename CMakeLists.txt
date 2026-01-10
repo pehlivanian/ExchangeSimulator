@@ -45,6 +45,11 @@ add_executable(driver driver.cpp)
 target_link_libraries(driver Boost::filesystem pthread)
 set_target_properties(driver PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# Exchange Simulator Demo - LIVE and HISTORICAL modes
+add_executable(exchange_simulator_demo exchange_simulator_example.cpp)
+target_link_libraries(exchange_simulator_demo Boost::filesystem pthread)
+set_target_properties(exchange_simulator_demo PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
 #######
 # TESTING - Order Book Tests
 #######

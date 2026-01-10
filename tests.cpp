@@ -1377,6 +1377,79 @@ TEST_F(LOBSTERValidationTest, TradingHalt) {
   EXPECT_EQ(bookAfter.bids[0].size_, 100);
 }
 
+// Test for partial fill scenario: buy order larger than ask
+TEST_F(OrderBookTest, PartialFillBuyLargerThanAsk) {
+  // Insert 50 shares sell at 57950000
+  auto ask = createEvent(1.0, 1, 1000, 50, 57950000, 'S');
+  orderbook->processEvent(ask);
+
+  auto book1 = orderbook->getBook();
+  ASSERT_EQ(book1.asks.size(), 1);
+  EXPECT_EQ(book1.asks[0].size_, 50);
+  EXPECT_EQ(book1.asks[0].price_, 57950000);
+  EXPECT_TRUE(book1.bids.empty());
+
+  // Insert 200 shares buy at 57950000 (should cross)
+  auto buy = createEvent(2.0, 1, 1001, 200, 57950000, 'B');
+  auto result = orderbook->processEvent(buy);
+
+  // Should have trades
+  EXPECT_TRUE(result.second.has_value());
+  if (result.second.has_value()) {
+    // Should have executed 50 shares (2 trades in pair)
+    EXPECT_EQ(result.second->size(), 2);
+  }
+
+  // Check final book state
+  auto book2 = orderbook->getBook();
+
+  // Ask side should be empty (50 shares consumed)
+  EXPECT_TRUE(book2.asks.empty()) << "Ask side should be empty after execution";
+
+  // Bid side should have 150 shares remaining
+  EXPECT_EQ(book2.bids.size(), 1) << "Bid side should have 1 level";
+  if (!book2.bids.empty()) {
+    EXPECT_EQ(book2.bids[0].size_, 150) << "Bid should have 150 shares (200 - 50 executed)";
+    EXPECT_EQ(book2.bids[0].price_, 57950000) << "Bid should be at price 57950000";
+  }
+}
+
+// Test for partial fill scenario: sell order larger than bid
+TEST_F(OrderBookTest, PartialFillSellLargerThanBid) {
+  // Insert 75 shares buy at 58000000
+  auto bid = createEvent(1.0, 1, 2000, 75, 58000000, 'B');
+  orderbook->processEvent(bid);
+
+  auto book1 = orderbook->getBook();
+  ASSERT_EQ(book1.bids.size(), 1);
+  EXPECT_EQ(book1.bids[0].size_, 75);
+  EXPECT_TRUE(book1.asks.empty());
+
+  // Insert 250 shares sell at 58000000 (should cross)
+  auto sell = createEvent(2.0, 1, 2001, 250, 58000000, 'S');
+  auto result = orderbook->processEvent(sell);
+
+  // Should have trades
+  EXPECT_TRUE(result.second.has_value());
+  if (result.second.has_value()) {
+    // Should have executed 75 shares
+    EXPECT_EQ(result.second->size(), 2);
+  }
+
+  // Check final book state
+  auto book2 = orderbook->getBook();
+
+  // Bid side should be empty (75 shares consumed)
+  EXPECT_TRUE(book2.bids.empty()) << "Bid side should be empty after execution";
+
+  // Ask side should have 175 shares remaining
+  EXPECT_EQ(book2.asks.size(), 1) << "Ask side should have 1 level";
+  if (!book2.asks.empty()) {
+    EXPECT_EQ(book2.asks[0].size_, 175) << "Ask should have 175 shares (250 - 75 executed)";
+    EXPECT_EQ(book2.asks[0].price_, 58000000) << "Ask should be at price 58000000";
+  }
+}
+
 auto main(int argc, char** argv) -> int {
   testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

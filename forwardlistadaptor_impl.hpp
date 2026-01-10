@@ -55,7 +55,9 @@ ForwardListAdaptor<Compare, N>::execute_(const Message::order& exec_order) {
   // Advance to first possible price level
 
   ForwardListAdaptor<Compare, N>::TradesType trades;
-  char standingOrderSide = exec_order.side_ == 'B' ? 'S' : 'B';
+  // Standing orders on this side have the same direction as exec_order
+  // (ASK side has SELL orders, BID side has BUY orders)
+  char standingOrderSide = exec_order.side_;
 
   while (next != orders_.end() && remaining > 0 &&
          (CompareType{}(*next, exec_order) || next->price_ == exec_order.price_)) {

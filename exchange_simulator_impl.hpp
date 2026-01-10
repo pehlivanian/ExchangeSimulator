@@ -1,0 +1,242 @@
+#ifndef __EXCHANGE_SIMULATOR_IMPL_HPP__
+#define __EXCHANGE_SIMULATOR_IMPL_HPP__
+
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+
+#include "exchange_simulator.hpp"
+
+namespace Exchange {
+
+// Constructor
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+ExchangeSimulator<BidContainer, AskContainer, Mode>::ExchangeSimulator()
+    : book_(), state_() {}
+
+// Process input based on mode
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+AckTrades ExchangeSimulator<BidContainer, AskContainer, Mode>::processInput(
+    const std::string& input) {
+  if constexpr (Mode == SimulatorMode::HISTORICAL) {
+    // Parse LOBSTER CSV line and process
+    // For HISTORICAL mode, expect input like:
+    // "34200.123456,1,1001234567,100,500000,1"
+    auto tokens = Utils::split(input, ',');
+    if (tokens.size() != 6) {
+      throw std::invalid_argument("Invalid LOBSTER format");
+    }
+
+    Message::eventLOBSTER event;
+    event.time_ = std::stod(tokens[0]);
+    event.eventType_ = std::stoi(tokens[1]);
+    event.orderId_ = std::stoul(tokens[2]);
+    event.size_ = std::stoul(tokens[3]);
+    event.price_ = std::stol(tokens[4]);
+    int direction = std::stoi(tokens[5]);
+    event.direction_ = (direction == 1) ? 'B' : 'S';
+
+    return book_.processEvent(event);
+
+  } else {
+    // LIVE mode: Parse user order and convert
+    LiveOrder order = parseLiveOrder(input);
+    auto events = convertToLOBSTER(order);
+
+    // Process all generated events and return result of last one
+    AckTrades result;
+    for (const auto& event : events) {
+      result = book_.processEvent(event);
+    }
+    return result;
+  }
+}
+
+// LIVE mode: Process order and output LOBSTER events
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+void ExchangeSimulator<BidContainer, AskContainer, Mode>::
+    processLiveOrderWithOutput(const std::string& input, std::ostream& os) {
+  static_assert(Mode == SimulatorMode::LIVE,
+                "processLiveOrderWithOutput only available in LIVE mode");
+
+  LiveOrder order = parseLiveOrder(input);
+
+  // For market orders, walk the book and generate execution events
+  if (order.orderType == "market") {
+    auto events = convertMarketOrder(order);
+    for (const auto& event : events) {
+      printLOBSTEREvent(event, os);
+    }
+    return;
+  }
+
+  // For limit orders, generate INSERT and let OrderBook handle crossing
+  // Then output execution messages based on trades generated
+  unsigned long orderId = state_.getNextOrderId();
+  state_.recordOrder(orderId, order.user);
+
+  Message::eventLOBSTER insert = createInsertEvent(
+      state_.getNextSeqNum(), state_.getNextTimestamp(), orderId, order.size,
+      order.price, order.side);
+
+  // Process the INSERT and capture results
+  auto result = book_.processEvent(insert);
+
+  unsigned long totalExecuted = 0;
+
+  // If trades were generated (crossing occurred), output execution messages FIRST
+  if (result.second.has_value() && !result.second->empty()) {
+    const auto& trades = *result.second;
+    // Output execution messages for each trade (trades come in pairs)
+    // First trade in each pair is the standing (liquidity-providing) order
+    for (size_t i = 0; i < trades.size(); i += 2) {
+      const auto& trade = trades[i];
+      totalExecuted += trade.size_;
+      // Use the standing order's side from the trade (already flipped internally)
+      Message::eventLOBSTER execution = createExecuteEvent(
+          state_.getNextSeqNum(), state_.getNextTimestamp(),
+          0,  // Anonymous execution
+          trade.size_, trade.price_, trade.side_);
+      printLOBSTEREvent(execution, os);
+    }
+  }
+
+  // Only output INSERT if there's a remainder posted to the book
+  unsigned long remainder = order.size - totalExecuted;
+  if (remainder > 0) {
+    // Recreate INSERT with correct seqNum and size (after executions)
+    Message::eventLOBSTER remainderInsert = createInsertEvent(
+        state_.getNextSeqNum(), state_.getNextTimestamp(), orderId, remainder,
+        order.price, order.side);
+    printLOBSTEREvent(remainderInsert, os);
+  }
+}
+
+// HISTORICAL mode: Process LOBSTER event directly
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+AckTrades ExchangeSimulator<BidContainer, AskContainer, Mode>::processEvent(
+    const Message::eventLOBSTER& event) {
+  return book_.processEvent(event);
+}
+
+// Configuration (LIVE mode only)
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+void ExchangeSimulator<BidContainer, AskContainer, Mode>::setTimeIncrement(
+    double increment) {
+  static_assert(Mode == SimulatorMode::LIVE,
+                "setTimeIncrement only available in LIVE mode");
+  state_.setTimeIncrement(increment);
+}
+
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+void ExchangeSimulator<BidContainer, AskContainer, Mode>::setUseRealTime(
+    bool useRealTime) {
+  static_assert(Mode == SimulatorMode::LIVE,
+                "setUseRealTime only available in LIVE mode");
+  state_.setUseRealTime(useRealTime);
+}
+
+// Convert LiveOrder to LOBSTER events
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+std::vector<Message::eventLOBSTER>
+ExchangeSimulator<BidContainer, AskContainer, Mode>::convertToLOBSTER(
+    const LiveOrder& order) {
+  if (order.orderType == "market") {
+    return convertMarketOrder(order);
+  } else {
+    return convertLimitOrder(order);
+  }
+}
+
+// Convert market order to LOBSTER execution event
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+std::vector<Message::eventLOBSTER>
+ExchangeSimulator<BidContainer, AskContainer, Mode>::convertMarketOrder(
+    const LiveOrder& order) {
+  std::vector<Message::eventLOBSTER> events;
+
+  bool isBid = (order.side == 'B');
+
+  // Query best price from opposite side
+  auto bestOpposite =
+      isBid ? book_.getBestAskPrice() : book_.getBestBidPrice();
+
+  if (!bestOpposite.has_value()) {
+    // No liquidity - reject market order
+    std::cerr << "Market order rejected: No liquidity on "
+              << (isBid ? "ask" : "bid") << " side" << std::endl;
+    return events;  // Empty vector
+  }
+
+  // Market order walks the book until filled
+  unsigned long remainder = order.size;
+
+  while (remainder > 0) {
+    auto bboPrice = isBid ? book_.getBestAskPrice() : book_.getBestBidPrice();
+    auto bboSize = isBid ? book_.getBestAskSize() : book_.getBestBidSize();
+
+    if (!bboPrice.has_value()) {
+      // Ran out of liquidity - remaining order is lost (like a real market order)
+      std::cerr << "Market order partially filled: " << (order.size - remainder)
+                << " of " << order.size << " shares executed" << std::endl;
+      break;
+    }
+
+    // Calculate execution size
+    unsigned long execSize = std::min(remainder, *bboSize);
+
+    // Create execution event at BBO price
+    // Use orderId = 0 for anonymous market execution
+    // NOTE: Execution direction must be the STANDING order's side (liquidity provider)
+    // For a market BUY, we execute against SELL orders, so direction='S'
+    char executionDirection = (order.side == 'B') ? 'S' : 'B';
+    Message::eventLOBSTER execution =
+        createExecuteEvent(state_.getNextSeqNum(), state_.getNextTimestamp(),
+                           0,  // Anonymous order ID
+                           execSize, *bboPrice, executionDirection);
+
+    events.push_back(execution);
+
+    // Process execution to update book for next iteration
+    book_.processEvent(execution);
+
+    remainder -= execSize;
+  }
+
+  return events;
+}
+
+// Convert limit order to LOBSTER events (not used in current implementation)
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+std::vector<Message::eventLOBSTER>
+ExchangeSimulator<BidContainer, AskContainer, Mode>::convertLimitOrder(
+    const LiveOrder& order) {
+  std::vector<Message::eventLOBSTER> events;
+
+  unsigned long orderId = state_.getNextOrderId();
+  state_.recordOrder(orderId, order.user);
+
+  Message::eventLOBSTER insert = createInsertEvent(
+      state_.getNextSeqNum(), state_.getNextTimestamp(), orderId, order.size,
+      order.price, order.side);
+
+  events.push_back(insert);
+  return events;
+}
+
+// Helper to check if limit order crosses
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+bool ExchangeSimulator<BidContainer, AskContainer, Mode>::crosses(
+    long orderPrice, long oppositePrice, bool isBid) const {
+  if (isBid) {
+    // Buy order crosses if price >= best ask
+    return orderPrice >= oppositePrice;
+  } else {
+    // Sell order crosses if price <= best bid
+    return orderPrice <= oppositePrice;
+  }
+}
+
+}  // namespace Exchange
+
+#endif  // __EXCHANGE_SIMULATOR_IMPL_HPP__
