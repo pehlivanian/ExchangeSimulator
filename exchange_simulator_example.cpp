@@ -22,6 +22,11 @@ void liveModeExample() {
 
   ExchangeSimulator<BidContainer, AskContainer, SimulatorMode::LIVE> sim;
 
+  // Start STP feed on TCP port 10001
+  if (sim.startSTPFeed(10001)) {
+    std::cout << "STP Feed: Broadcasting trades on TCP port 10001\n" << std::endl;
+  }
+
   // Define order sequence at compile time
   std::vector<std::string> orders = {
       "limit,100,57940000,B,alice",   // Insert bid at 5794.00
@@ -48,6 +53,9 @@ void liveModeExample() {
   // Display final book state
   std::cout << "\nFinal Order Book State:" << std::endl;
   displayBook(sim, std::cout);
+
+  // Stop STP feed
+  sim.stopSTPFeed();
 }
 
 // Example 2: HISTORICAL mode with LOBSTER file
@@ -109,6 +117,9 @@ void marketOrderRejectionExample() {
 
   ExchangeSimulator<BidContainer, AskContainer, SimulatorMode::LIVE> sim;
 
+  // Start STP feed
+  sim.startSTPFeed(10001);
+
   std::cout << ">> User Input: market,100,0,B,user1" << std::endl;
   std::cout << "   (Attempting market buy on empty book)" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
@@ -142,6 +153,8 @@ void marketOrderRejectionExample() {
     std::cout << "✗ FAIL: Ask side has incorrect size (expected 100, got "
               << (askSize.has_value() ? std::to_string(*askSize) : "none") << ")" << std::endl;
   }
+
+  sim.stopSTPFeed();
 }
 
 // Example 4: Limit order partial fill
@@ -155,6 +168,9 @@ void partialFillExample() {
   using AskContainer = ForwardListAdaptor<std::less<Message::order>, N>;
 
   ExchangeSimulator<BidContainer, AskContainer, SimulatorMode::LIVE> sim;
+
+  // Start STP feed
+  sim.startSTPFeed(10001);
 
   std::cout << ">> User Input: limit,50,57950000,S,maker" << std::endl;
   std::cout << "   (Add 50 shares sell at 5795.00)" << std::endl;
@@ -171,6 +187,8 @@ void partialFillExample() {
   std::cout << std::endl;
 
   displayBook(sim, std::cout);
+
+  sim.stopSTPFeed();
 }
 
 // Example 5: Market order execution tests
@@ -184,6 +202,9 @@ void marketOrderExecutionTests() {
   using AskContainer = ForwardListAdaptor<std::less<Message::order>, N>;
 
   ExchangeSimulator<BidContainer, AskContainer, SimulatorMode::LIVE> sim;
+
+  // Start STP feed
+  sim.startSTPFeed(10001);
 
   std::cout << "Test 1: Market BUY removes from ASK side" << std::endl;
   std::cout << "----------------------------------------" << std::endl;
@@ -310,6 +331,8 @@ void marketOrderExecutionTests() {
   std::cout << "\n========================================" << std::endl;
   std::cout << "ALL MARKET ORDER TESTS COMPLETE" << std::endl;
   std::cout << "========================================\n" << std::endl;
+
+  sim.stopSTPFeed();
 }
 
 int main(int argc, char** argv) {

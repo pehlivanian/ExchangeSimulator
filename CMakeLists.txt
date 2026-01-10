@@ -50,6 +50,21 @@ add_executable(exchange_simulator_demo exchange_simulator_example.cpp)
 target_link_libraries(exchange_simulator_demo Boost::filesystem pthread)
 set_target_properties(exchange_simulator_demo PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# Exchange Server - Standalone network-enabled exchange
+add_executable(exchange_server exchange_server.cpp)
+target_link_libraries(exchange_server Boost::filesystem pthread)
+set_target_properties(exchange_server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# STP Feed Client Example
+add_executable(stp_client stp_client_example.cpp)
+target_link_libraries(stp_client pthread)
+set_target_properties(stp_client PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# Order Submission Client Example
+add_executable(order_client order_client_example.cpp)
+target_link_libraries(order_client pthread)
+set_target_properties(order_client PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
 #######
 # TESTING - Order Book Tests
 #######

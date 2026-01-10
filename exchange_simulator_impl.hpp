@@ -158,7 +158,9 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
       book_.processEvent(execution);
 
       // Add STP trade message
-      feeds.stpMessages.emplace_back(execSize, *bboPrice, order.side);
+      STPMessage stpMsg(execSize, *bboPrice, order.side);
+      feeds.stpMessages.emplace_back(stpMsg);
+      publishSTPToNetwork(stpMsg);
 
       totalFilled += execSize;
       remainder -= execSize;
@@ -193,7 +195,9 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
       totalExecuted += trade.size_;
 
       // Add STP trade message
-      feeds.stpMessages.emplace_back(trade.size_, trade.price_, order.side);
+      STPMessage stpMsg(trade.size_, trade.price_, order.side);
+      feeds.stpMessages.emplace_back(stpMsg);
+      publishSTPToNetwork(stpMsg);
     }
   }
 
