@@ -112,6 +112,126 @@ void ExchangeSimulator<BidContainer, AskContainer, Mode>::
   }
 }
 
+// LIVE mode: Process order and return feed messages
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+ExchangeFeedMessages
+ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
+    const std::string& input) {
+  static_assert(Mode == SimulatorMode::LIVE,
+                "processLiveOrderWithFeeds only available in LIVE mode");
+
+  ExchangeFeedMessages feeds;
+  LiveOrder order = parseLiveOrder(input);
+
+  // Handle market orders
+  if (order.orderType == "market") {
+    bool isBid = (order.side == 'B');
+    auto bestOpposite = isBid ? book_.getBestAskPrice() : book_.getBestBidPrice();
+
+    if (!bestOpposite.has_value()) {
+      // Reject - no liquidity
+      feeds.orderHandlerMessages.emplace_back(
+          OrderHandlerMessageType::REJECT, 0, 0, 0,
+          "No liquidity on " + std::string(isBid ? "ask" : "bid") + " side");
+      return feeds;
+    }
+
+    // Execute market order
+    unsigned long totalFilled = 0;
+    unsigned long remainder = order.size;
+
+    while (remainder > 0) {
+      auto bboPrice = isBid ? book_.getBestAskPrice() : book_.getBestBidPrice();
+      auto bboSize = isBid ? book_.getBestAskSize() : book_.getBestBidSize();
+
+      if (!bboPrice.has_value()) break;
+
+      unsigned long execSize = std::min(remainder, *bboSize);
+
+      // Create execution event
+      char executionDirection = (order.side == 'B') ? 'S' : 'B';
+      Message::eventLOBSTER execution = createExecuteEvent(
+          state_.getNextSeqNum(), state_.getNextTimestamp(), 0, execSize,
+          *bboPrice, executionDirection);
+
+      // Process execution
+      book_.processEvent(execution);
+
+      // Add STP trade message
+      feeds.stpMessages.emplace_back(execSize, *bboPrice, order.side);
+
+      totalFilled += execSize;
+      remainder -= execSize;
+    }
+
+    // Add OrderHandler response
+    feeds.orderHandlerMessages.emplace_back(OrderHandlerMessageType::FILL,
+                                           totalFilled,
+                                           book_.getBestPrice(!isBid).value_or(0));
+    return feeds;
+  }
+
+  // Handle limit orders
+  unsigned long orderId = state_.getNextOrderId();
+  state_.recordOrder(orderId, order.user);
+
+  Message::eventLOBSTER insert = createInsertEvent(
+      state_.getNextSeqNum(), state_.getNextTimestamp(), orderId, order.size,
+      order.price, order.side);
+
+  // Process the INSERT and capture results
+  auto result = book_.processEvent(insert);
+  unsigned long totalExecuted = 0;
+
+  // Check if trades occurred (crossing)
+  if (result.second.has_value() && !result.second->empty()) {
+    const auto& trades = *result.second;
+
+    // Process trades in pairs (standing order, taking order)
+    for (size_t i = 0; i < trades.size(); i += 2) {
+      const auto& trade = trades[i];
+      totalExecuted += trade.size_;
+
+      // Add STP trade message
+      feeds.stpMessages.emplace_back(trade.size_, trade.price_, order.side);
+    }
+  }
+
+  // Generate OrderHandler response
+  unsigned long remainder = order.size - totalExecuted;
+
+  if (totalExecuted > 0 && remainder > 0) {
+    // Partial fill
+    feeds.orderHandlerMessages.emplace_back(
+        OrderHandlerMessageType::PARTIAL_FILL, totalExecuted,
+        (result.second.has_value() && !result.second->empty())
+            ? (*result.second)[0].price_
+            : order.price,
+        remainder);
+  } else if (totalExecuted > 0) {
+    // Complete fill
+    feeds.orderHandlerMessages.emplace_back(
+        OrderHandlerMessageType::FILL, totalExecuted,
+        (result.second.has_value() && !result.second->empty())
+            ? (*result.second)[0].price_
+            : order.price);
+  } else {
+    // No fill - order posted to book (ACK)
+    feeds.orderHandlerMessages.emplace_back(OrderHandlerMessageType::ACK,
+                                           order.size, order.price);
+  }
+
+  // Add MarketData message for remainder posted to book
+  if (remainder > 0) {
+    Message::eventLOBSTER remainderInsert = createInsertEvent(
+        state_.getNextSeqNum(), state_.getNextTimestamp(), orderId, remainder,
+        order.price, order.side);
+    feeds.marketDataMessages.emplace_back(remainderInsert);
+  }
+
+  return feeds;
+}
+
 // HISTORICAL mode: Process LOBSTER event directly
 template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
 AckTrades ExchangeSimulator<BidContainer, AskContainer, Mode>::processEvent(

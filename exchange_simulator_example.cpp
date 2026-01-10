@@ -1,5 +1,6 @@
 #include "driver.hpp"
 #include "exchange_simulator.hpp"
+#include "exchange_feeds.hpp"
 #include "forwardlistadaptor.hpp"
 
 #include <iostream>
@@ -33,12 +34,14 @@ void liveModeExample() {
       "market,50,0,B,grace"           // Market buy at best ask
   };
 
-  std::cout << "Processing LIVE orders:\n" << std::endl;
+  std::cout << "Processing LIVE orders (Three-Feed Architecture):\n" << std::endl;
 
   for (const auto& orderStr : orders) {
     std::cout << ">> User Input: " << orderStr << std::endl;
-    std::cout << "   Exchange Response (LOBSTER events):" << std::endl;
-    sim.processLiveOrderWithOutput(orderStr, std::cout);
+    std::cout << "   Exchange Response:" << std::endl;
+
+    auto feeds = sim.processLiveOrderWithFeeds(orderStr);
+    feeds.print(std::cout);
     std::cout << std::endl;
   }
 
@@ -109,20 +112,23 @@ void marketOrderRejectionExample() {
   std::cout << ">> User Input: market,100,0,B,user1" << std::endl;
   std::cout << "   (Attempting market buy on empty book)" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("market,100,0,B,user1", std::cout);
-  std::cout << "   (No events generated - order rejected due to lack of liquidity)\n" << std::endl;
+  auto feeds1 = sim.processLiveOrderWithFeeds("market,100,0,B,user1");
+  feeds1.print(std::cout);
+  std::cout << std::endl;
 
   // Now add liquidity and retry
   std::cout << ">> User Input: limit,200,58000000,S,maker" << std::endl;
   std::cout << "   (Adding 200 shares of ask liquidity)" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("limit,200,58000000,S,maker", std::cout);
+  auto feeds2 = sim.processLiveOrderWithFeeds("limit,200,58000000,S,maker");
+  feeds2.print(std::cout);
   std::cout << std::endl;
 
   std::cout << ">> User Input: market,100,0,B,taker" << std::endl;
   std::cout << "   (Market buy should consume 100 of the 200 available)" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("market,100,0,B,taker", std::cout);
+  auto feeds3 = sim.processLiveOrderWithFeeds("market,100,0,B,taker");
+  feeds3.print(std::cout);
   std::cout << std::endl;
 
   std::cout << "\nBook should show 100 shares remaining on ask side:" << std::endl;
@@ -153,14 +159,15 @@ void partialFillExample() {
   std::cout << ">> User Input: limit,50,57950000,S,maker" << std::endl;
   std::cout << "   (Add 50 shares sell at 5795.00)" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("limit,50,57950000,S,maker", std::cout);
+  auto feeds1 = sim.processLiveOrderWithFeeds("limit,50,57950000,S,maker");
+  feeds1.print(std::cout);
   std::cout << std::endl;
 
   std::cout << ">> User Input: limit,200,57950000,B,taker" << std::endl;
   std::cout << "   (Aggressive buy for 200 shares at same price - should cross!)" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("limit,200,57950000,B,taker", std::cout);
-  std::cout << "   (Execution: 50 shares traded, 150 shares posted to bid side)" << std::endl;
+  auto feeds2 = sim.processLiveOrderWithFeeds("limit,200,57950000,B,taker");
+  feeds2.print(std::cout);
   std::cout << std::endl;
 
   displayBook(sim, std::cout);
@@ -183,13 +190,16 @@ void marketOrderExecutionTests() {
 
   std::cout << ">> User Input: limit,300,58000000,S,seller1" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("limit,300,58000000,S,seller1", std::cout);
+  auto feeds1 = sim.processLiveOrderWithFeeds("limit,300,58000000,S,seller1");
+  feeds1.print(std::cout);
+
   std::cout << "\nBook after adding 300 ask:" << std::endl;
   displayBook(sim, std::cout);
 
   std::cout << "\n>> User Input: market,150,0,B,buyer1" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("market,150,0,B,buyer1", std::cout);
+  auto feeds2 = sim.processLiveOrderWithFeeds("market,150,0,B,buyer1");
+  feeds2.print(std::cout);
   std::cout << "\nBook after market buy 150:" << std::endl;
   displayBook(sim, std::cout);
 
@@ -206,13 +216,16 @@ void marketOrderExecutionTests() {
 
   std::cout << ">> User Input: limit,400,57900000,B,buyer2" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("limit,400,57900000,B,buyer2", std::cout);
+  auto feeds3 = sim.processLiveOrderWithFeeds("limit,400,57900000,B,buyer2");
+  feeds3.print(std::cout);
+
   std::cout << "\nBook after adding 400 bid:" << std::endl;
   displayBook(sim, std::cout);
 
   std::cout << "\n>> User Input: market,250,0,S,seller2" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim.processLiveOrderWithOutput("market,250,0,S,seller2", std::cout);
+  auto feeds4 = sim.processLiveOrderWithFeeds("market,250,0,S,seller2");
+  feeds4.print(std::cout);
   std::cout << "\nBook after market sell 250:" << std::endl;
   displayBook(sim, std::cout);
 
@@ -230,15 +243,18 @@ void marketOrderExecutionTests() {
 
   std::cout << ">> User Input: limit,100,58100000,S,s1" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim2.processLiveOrderWithOutput("limit,100,58100000,S,s1", std::cout);
+  auto feeds5 = sim2.processLiveOrderWithFeeds("limit,100,58100000,S,s1");
+  feeds5.print(std::cout);
 
   std::cout << "\n>> User Input: limit,100,58200000,S,s2" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim2.processLiveOrderWithOutput("limit,100,58200000,S,s2", std::cout);
+  auto feeds6 = sim2.processLiveOrderWithFeeds("limit,100,58200000,S,s2");
+  feeds6.print(std::cout);
 
   std::cout << "\n>> User Input: limit,100,58300000,S,s3" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim2.processLiveOrderWithOutput("limit,100,58300000,S,s3", std::cout);
+  auto feeds7 = sim2.processLiveOrderWithFeeds("limit,100,58300000,S,s3");
+  feeds7.print(std::cout);
 
   std::cout << "\nBook with 3 ask levels (100 each):" << std::endl;
   displayBook(sim2, std::cout);
@@ -246,7 +262,8 @@ void marketOrderExecutionTests() {
   std::cout << "\n>> User Input: market,250,0,B,buyer3" << std::endl;
   std::cout << "   (Should walk through multiple price levels)" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim2.processLiveOrderWithOutput("market,250,0,B,buyer3", std::cout);
+  auto feeds8 = sim2.processLiveOrderWithFeeds("market,250,0,B,buyer3");
+  feeds8.print(std::cout);
   std::cout << "\nBook after market buy 250 (consumed first 2 levels + 50 from third):" << std::endl;
   displayBook(sim2, std::cout);
 
@@ -270,13 +287,16 @@ void marketOrderExecutionTests() {
 
   std::cout << ">> User Input: limit,200,57950000,S,seller" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim3.processLiveOrderWithOutput("limit,200,57950000,S,seller", std::cout);
+  auto feeds9 = sim3.processLiveOrderWithFeeds("limit,200,57950000,S,seller");
+  feeds9.print(std::cout);
+
   std::cout << "\nBook with 200 ask:" << std::endl;
   displayBook(sim3, std::cout);
 
   std::cout << "\n>> User Input: market,200,0,B,buyer" << std::endl;
   std::cout << "   Exchange Response:" << std::endl;
-  sim3.processLiveOrderWithOutput("market,200,0,B,buyer", std::cout);
+  auto feeds10 = sim3.processLiveOrderWithFeeds("market,200,0,B,buyer");
+  feeds10.print(std::cout);
   std::cout << "\nBook after market buy 200 (should be empty):" << std::endl;
   displayBook(sim3, std::cout);
 

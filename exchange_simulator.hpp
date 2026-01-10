@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "exchange_feeds.hpp"
 #include "live_order.hpp"
 #include "order_generator.hpp"
 #include "orderbook.hpp"
@@ -42,6 +43,9 @@ class ExchangeSimulator {
 
   // LIVE mode: Process order and output LOBSTER events
   void processLiveOrderWithOutput(const std::string& input, std::ostream& os);
+
+  // LIVE mode: Process order and return feed messages
+  ExchangeFeedMessages processLiveOrderWithFeeds(const std::string& input);
 
   // HISTORICAL mode: Process LOBSTER event directly
   AckTrades processEvent(const Message::eventLOBSTER& event);
