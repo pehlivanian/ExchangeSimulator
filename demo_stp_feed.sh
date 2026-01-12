@@ -62,7 +62,7 @@ echo ""
 
 {
     sleep 1
-    echo "limit,200,58000000,S,marketmaker"
+    echo "limit,50,58000000,S,marketmaker"
     sleep 0.5
     echo "limit,200,57950000,B,marketmaker"
     sleep 0.5
@@ -108,7 +108,7 @@ echo ""
 
 echo "Aggressive Trader Orders:"
 grep -E "^>>    (limit|market)|^   (limit|market)" /tmp/trader_output.txt | sed 's/^>>    /   /' | sed 's/^   /  Sent:     /'
-grep "^>> << " /tmp/trader_output.txt | sed 's/^>> << /  Received: /'
+grep -E "^>> << |^<< " /tmp/trader_output.txt | sed 's/^>> << /  Received: /' | sed 's/^<< /  Received: /'
 echo ""
 
 # Let everything settle
@@ -144,7 +144,7 @@ echo "Orders sent:"
 grep -E "^>>    (limit|market)|^   (limit|market)" /tmp/trader_output.txt | sed 's/^>>    /   /' | sed 's/^   /  /'
 echo ""
 echo "Responses received:"
-grep "^>> << " /tmp/trader_output.txt | sed 's/^>> << /  /'
+grep -E "^>> << |^<< " /tmp/trader_output.txt | sed 's/^>> << /  /' | sed 's/^<< /  /'
 echo ""
 
 # Cleanup

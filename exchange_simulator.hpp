@@ -279,22 +279,22 @@ class ExchangeSimulator {
   std::string processOrderFromNetwork(ConnectionId connId, const std::string& orderStr) {
     auto feeds = processLiveOrderWithFeeds(connId, orderStr);
 
-    // Format OrderHandler response
+    // Format OrderHandler response (multiple messages separated by newlines)
     std::ostringstream response;
     for (const auto& msg : feeds.orderHandlerMessages) {
       switch (msg.type) {
         case OrderHandlerMessageType::ACK:
-          response << "ACK," << msg.orderId << "," << msg.size << "," << msg.price;
+          response << "ACK," << msg.orderId << "," << msg.size << "," << msg.price << "\n";
           break;
         case OrderHandlerMessageType::FILL:
-          response << "FILL," << msg.orderId << "," << msg.size << "," << msg.price;
+          response << "FILL," << msg.orderId << "," << msg.size << "," << msg.price << "\n";
           break;
         case OrderHandlerMessageType::PARTIAL_FILL:
           response << "PARTIAL_FILL," << msg.orderId << "," << msg.size << "," << msg.price << ","
-                   << msg.remainderSize;
+                   << msg.remainderSize << "\n";
           break;
         case OrderHandlerMessageType::REJECT:
-          response << "REJECT," << msg.reason;
+          response << "REJECT," << msg.reason << "\n";
           break;
       }
     }

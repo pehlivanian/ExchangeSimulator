@@ -190,14 +190,14 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
       feeds.stpMessages.emplace_back(stpMsg);
       publishSTPToNetwork(stpMsg);
 
+      // Add OrderHandler FILL message for THIS execution (one per price level)
+      feeds.orderHandlerMessages.emplace_back(OrderHandlerMessageType::FILL,
+                                             orderId, execSize, *bboPrice);
+
       totalFilled += execSize;
       remainder -= execSize;
     }
 
-    // Add OrderHandler response with orderId
-    feeds.orderHandlerMessages.emplace_back(OrderHandlerMessageType::FILL,
-                                           orderId, totalFilled,
-                                           book_.getBestPrice(!isBid).value_or(0));
     return feeds;
   }
 
