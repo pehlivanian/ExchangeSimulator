@@ -81,7 +81,25 @@ int main(int argc, char** argv) {
 
     // Periodically show connection status
     static int counter = 0;
-    if (++counter % 30 == 0) {
+    counter++;
+
+    // Print book snapshot after 4 seconds (after maker posts orders, before trader starts)
+    if (counter == 4) {
+      std::cout << "\n" << std::string(50, '=') << std::endl;
+      std::cout << "ORDER BOOK STATE (after Market Maker posts orders)" << std::endl;
+      std::cout << std::string(50, '=') << std::endl;
+      exchange.printBook(std::cout, 10);  // Show up to 10 levels
+    }
+
+    // Print book snapshot after 8 seconds (after aggressive trader finishes)
+    if (counter == 8) {
+      std::cout << "\n" << std::string(50, '=') << std::endl;
+      std::cout << "ORDER BOOK STATE (after Aggressive Trader)" << std::endl;
+      std::cout << std::string(50, '=') << std::endl;
+      exchange.printBook(std::cout, 10);  // Show up to 10 levels
+    }
+
+    if (counter % 30 == 0) {
       int orderClients = exchange.getOrderHandlerClientCount();
       int stpClients = exchange.getStpClientCount();
       std::cout << "[Status] Connected clients - OrderHandler: " << orderClients

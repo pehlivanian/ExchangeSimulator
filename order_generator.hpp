@@ -48,6 +48,17 @@ class OrderGeneratorState {
     orderIdToUser_[orderId] = user;
   }
 
+  // Track which connection owns which order (for async fill notifications)
+  void recordOrderConnection(unsigned long orderId, int connectionId) {
+    orderIdToConnection_[orderId] = connectionId;
+  }
+
+  // Record both user and connection for an order
+  void recordOrder(unsigned long orderId, const std::string& user, int connectionId) {
+    orderIdToUser_[orderId] = user;
+    orderIdToConnection_[orderId] = connectionId;
+  }
+
   // Get user for an order ID
   std::optional<std::string> getUser(unsigned long orderId) const {
     auto it = orderIdToUser_.find(orderId);
@@ -57,8 +68,33 @@ class OrderGeneratorState {
     return std::nullopt;
   }
 
+  // Get connection ID for an order
+  std::optional<int> getConnection(unsigned long orderId) const {
+    auto it = orderIdToConnection_.find(orderId);
+    if (it != orderIdToConnection_.end()) {
+      return it->second;
+    }
+    return std::nullopt;
+  }
+
   // Remove order tracking (e.g., after deletion)
-  void removeOrder(unsigned long orderId) { orderIdToUser_.erase(orderId); }
+  void removeOrder(unsigned long orderId) {
+    orderIdToUser_.erase(orderId);
+    orderIdToConnection_.erase(orderId);
+  }
+
+  // Remove all orders for a specific connection (when client disconnects)
+  void removeConnectionOrders(int connectionId) {
+    for (auto it = orderIdToConnection_.begin(); it != orderIdToConnection_.end(); ) {
+      if (it->second == connectionId) {
+        unsigned long orderId = it->first;
+        orderIdToUser_.erase(orderId);
+        it = orderIdToConnection_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
 
   // Configuration
   void setTimeIncrement(double increment) { timeIncrement_ = increment; }
@@ -81,6 +117,7 @@ class OrderGeneratorState {
   bool useRealTime_;
   std::optional<std::chrono::high_resolution_clock::time_point> startTime_;
   std::unordered_map<unsigned long, std::string> orderIdToUser_;
+  std::unordered_map<unsigned long, int> orderIdToConnection_;  // orderId → connectionId
 };
 
 // Print a LOBSTER event in CSV format

@@ -1,10 +1,12 @@
 #ifndef __EXCHANGE_SIMULATOR_HPP__
 #define __EXCHANGE_SIMULATOR_HPP__
 
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "exchange_feeds.hpp"
@@ -16,6 +18,9 @@
 #include "utils.hpp"
 
 namespace Exchange {
+
+// Callback type for sending async messages to connections
+using AsyncMessageCallback = std::function<bool(ConnectionId, const std::string&)>;
 
 // Simulator mode selection
 enum class SimulatorMode {
@@ -50,6 +55,9 @@ class ExchangeSimulator {
   // LIVE mode: Process order and return feed messages
   ExchangeFeedMessages processLiveOrderWithFeeds(const std::string& input);
 
+  // LIVE mode: Process order with connection tracking for async fill notifications
+  ExchangeFeedMessages processLiveOrderWithFeeds(ConnectionId connId, const std::string& input);
+
   // HISTORICAL mode: Process LOBSTER event directly
   AckTrades processEvent(const Message::eventLOBSTER& event);
 
@@ -71,6 +79,60 @@ class ExchangeSimulator {
     return book_.sizeAtPrice(price, isBid);
   }
 
+  // Print book snapshot
+  void printBook(std::ostream& os = std::cout, int levels = 10) const {
+    auto snapshot = getBook();
+
+    os << "\n┌─────────────────────────────────────────────────┐\n";
+    os << "│              ORDER BOOK SNAPSHOT                │\n";
+    os << "├─────────────────────────────────────────────────┤\n";
+    os << "│      BIDS (Buy)      │      ASKS (Sell)         │\n";
+    os << "│   Price    │  Size   │   Price    │  Size      │\n";
+    os << "├──────────────────────┼──────────────────────────┤\n";
+
+    int maxRows = std::max(
+      std::min((int)snapshot.bids.size(), levels),
+      std::min((int)snapshot.asks.size(), levels)
+    );
+
+    for (int i = 0; i < maxRows; i++) {
+      os << "│ ";
+
+      // Bid side
+      if (i < (int)snapshot.bids.size()) {
+        os << std::setw(9) << std::fixed << std::setprecision(2)
+           << (snapshot.bids[i].price_ / 10000.0) << " │ "
+           << std::setw(7) << snapshot.bids[i].size_ << " │ ";
+      } else {
+        os << "          │         │ ";
+      }
+
+      // Ask side
+      if (i < (int)snapshot.asks.size()) {
+        os << std::setw(9) << std::fixed << std::setprecision(2)
+           << (snapshot.asks[i].price_ / 10000.0) << " │ "
+           << std::setw(7) << snapshot.asks[i].size_ << " │";
+      } else {
+        os << "          │         │";
+      }
+
+      os << "\n";
+    }
+
+    os << "└─────────────────────────────────────────────────┘\n";
+
+    // Summary
+    auto bestBid = getBestBidPrice();
+    auto bestAsk = getBestAskPrice();
+    if (bestBid && bestAsk) {
+      double spread = (*bestAsk - *bestBid) / 10000.0;
+      double mid = (*bestBid + *bestAsk) / 20000.0;
+      os << "Spread: $" << std::fixed << std::setprecision(2) << spread
+         << " | Mid: $" << mid << "\n";
+    }
+    os << std::endl;
+  }
+
   // Configuration (LIVE mode only)
   void setTimeIncrement(double increment);
   void setUseRealTime(bool useRealTime);
@@ -81,6 +143,11 @@ class ExchangeSimulator {
 
   // Network feed control
 
+  // Set callback for sending async messages (e.g., passive fills)
+  void setAsyncMessageCallback(AsyncMessageCallback callback) {
+    asyncMessageCallback_ = callback;
+  }
+
   // Start OrderHandler server (order submission on TCP)
   bool startOrderHandlerFeed(int port = 10000) {
     static_assert(Mode == SimulatorMode::LIVE,
@@ -88,10 +155,15 @@ class ExchangeSimulator {
 
     if (!orderHandler_) {
       // Create callback that processes orders
-      auto callback = [this](const std::string& orderStr) -> std::string {
-        return this->processOrderFromNetwork(orderStr);
+      auto callback = [this](ConnectionId connId, const std::string& orderStr) -> std::string {
+        return this->processOrderFromNetwork(connId, orderStr);
       };
       orderHandler_ = std::make_unique<TCPOrderHandler>(port, callback);
+
+      // Set async message callback to use orderHandler's sendAsyncMessage
+      setAsyncMessageCallback([this](ConnectionId connId, const std::string& msg) -> bool {
+        return this->orderHandler_->sendAsyncMessage(connId, msg);
+      });
     }
     return orderHandler_->start();
   }
@@ -143,6 +215,8 @@ class ExchangeSimulator {
   OrderGeneratorState state_;  // Only used in LIVE mode
   std::unique_ptr<TCPFeedServer> stpServer_;  // TCP server for STP feed
   std::unique_ptr<TCPOrderHandler> orderHandler_;  // TCP server for order submission
+  AsyncMessageCallback asyncMessageCallback_;  // Callback for async notifications
+  std::unordered_map<unsigned long, unsigned long> orderRemainingSize_;  // Track unfilled order sizes
 
   // Helper to publish STP message to network
   void publishSTPToNetwork(const STPMessage& msg) {
@@ -154,22 +228,69 @@ class ExchangeSimulator {
     }
   }
 
+  // Helper to send passive fill notification to order owner
+  void sendPassiveFillNotification(unsigned long orderId, unsigned long fillSize,
+                                   long fillPrice) {
+    if (!asyncMessageCallback_) {
+      return;  // No callback registered
+    }
+
+    // Check if we're tracking this order
+    auto remainingIt = orderRemainingSize_.find(orderId);
+    if (remainingIt == orderRemainingSize_.end()) {
+      return;  // Order not tracked (might be old or from historical mode)
+    }
+
+    unsigned long remainingSize = remainingIt->second;
+    if (fillSize > remainingSize) {
+      fillSize = remainingSize;  // Safety check
+    }
+
+    remainingSize -= fillSize;
+    bool fullyFilled = (remainingSize == 0);
+
+    // Get connection ID for this order
+    auto connIdOpt = state_.getConnection(orderId);
+    if (!connIdOpt.has_value()) {
+      return;  // No connection tracked
+    }
+
+    ConnectionId connId = *connIdOpt;
+
+    // Format fill notification
+    std::ostringstream msg;
+    if (fullyFilled) {
+      msg << "FILL," << orderId << "," << fillSize << "," << fillPrice;
+      // Remove from tracking
+      orderRemainingSize_.erase(remainingIt);
+      state_.removeOrder(orderId);
+    } else {
+      msg << "PARTIAL_FILL," << orderId << "," << fillSize << "," << fillPrice
+          << "," << remainingSize;
+      // Update remaining size
+      remainingIt->second = remainingSize;
+    }
+
+    // Send async notification
+    asyncMessageCallback_(connId, msg.str());
+  }
+
   // Process order received from network and format response
-  std::string processOrderFromNetwork(const std::string& orderStr) {
-    auto feeds = processLiveOrderWithFeeds(orderStr);
+  std::string processOrderFromNetwork(ConnectionId connId, const std::string& orderStr) {
+    auto feeds = processLiveOrderWithFeeds(connId, orderStr);
 
     // Format OrderHandler response
     std::ostringstream response;
     for (const auto& msg : feeds.orderHandlerMessages) {
       switch (msg.type) {
         case OrderHandlerMessageType::ACK:
-          response << "ACK," << msg.size << "," << msg.price;
+          response << "ACK," << msg.orderId << "," << msg.size << "," << msg.price;
           break;
         case OrderHandlerMessageType::FILL:
-          response << "FILL," << msg.size << "," << msg.price;
+          response << "FILL," << msg.orderId << "," << msg.size << "," << msg.price;
           break;
         case OrderHandlerMessageType::PARTIAL_FILL:
-          response << "PARTIAL_FILL," << msg.size << "," << msg.price << ","
+          response << "PARTIAL_FILL," << msg.orderId << "," << msg.size << "," << msg.price << ","
                    << msg.remainderSize;
           break;
         case OrderHandlerMessageType::REJECT:

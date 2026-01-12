@@ -112,11 +112,20 @@ void ExchangeSimulator<BidContainer, AskContainer, Mode>::
   }
 }
 
-// LIVE mode: Process order and return feed messages
+// LIVE mode: Process order and return feed messages (without connection tracking)
 template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
 ExchangeFeedMessages
 ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
     const std::string& input) {
+  // Delegate to version with connection ID (using -1 for no connection)
+  return processLiveOrderWithFeeds(-1, input);
+}
+
+// LIVE mode: Process order and return feed messages (with connection tracking)
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+ExchangeFeedMessages
+ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
+    ConnectionId connId, const std::string& input) {
   static_assert(Mode == SimulatorMode::LIVE,
                 "processLiveOrderWithFeeds only available in LIVE mode");
 
@@ -129,11 +138,19 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
     auto bestOpposite = isBid ? book_.getBestAskPrice() : book_.getBestBidPrice();
 
     if (!bestOpposite.has_value()) {
-      // Reject - no liquidity
+      // Reject - no liquidity (no orderId assigned for rejected orders)
       feeds.orderHandlerMessages.emplace_back(
-          OrderHandlerMessageType::REJECT, 0, 0, 0,
+          OrderHandlerMessageType::REJECT, 0, 0, 0, 0,
           "No liquidity on " + std::string(isBid ? "ask" : "bid") + " side");
       return feeds;
+    }
+
+    // Generate orderId for market order
+    unsigned long orderId = state_.getNextOrderId();
+    if (connId >= 0) {
+      state_.recordOrder(orderId, order.user, connId);
+    } else {
+      state_.recordOrder(orderId, order.user);
     }
 
     // Execute market order
@@ -154,8 +171,19 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
           state_.getNextSeqNum(), state_.getNextTimestamp(), 0, execSize,
           *bboPrice, executionDirection);
 
-      // Process execution
-      book_.processEvent(execution);
+      // Process execution and capture trades
+      auto result = book_.processEvent(execution);
+
+      // Send fill notifications to passive orders
+      if (result.second.has_value() && !result.second->empty()) {
+        const auto& trades = *result.second;
+        // Trades come in pairs (standing order, taking order)
+        for (size_t i = 0; i < trades.size(); i += 2) {
+          const auto& passiveTrade = trades[i];
+          sendPassiveFillNotification(passiveTrade.orderId_, passiveTrade.size_,
+                                      passiveTrade.price_);
+        }
+      }
 
       // Add STP trade message
       STPMessage stpMsg(execSize, *bboPrice, order.side);
@@ -166,16 +194,23 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
       remainder -= execSize;
     }
 
-    // Add OrderHandler response
+    // Add OrderHandler response with orderId
     feeds.orderHandlerMessages.emplace_back(OrderHandlerMessageType::FILL,
-                                           totalFilled,
+                                           orderId, totalFilled,
                                            book_.getBestPrice(!isBid).value_or(0));
     return feeds;
   }
 
   // Handle limit orders
   unsigned long orderId = state_.getNextOrderId();
-  state_.recordOrder(orderId, order.user);
+  if (connId >= 0) {
+    state_.recordOrder(orderId, order.user, connId);
+  } else {
+    state_.recordOrder(orderId, order.user);
+  }
+
+  // Track the initial size for this order (for passive fill tracking)
+  orderRemainingSize_[orderId] = order.size;
 
   Message::eventLOBSTER insert = createInsertEvent(
       state_.getNextSeqNum(), state_.getNextTimestamp(), orderId, order.size,
@@ -191,11 +226,17 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
 
     // Process trades in pairs (standing order, taking order)
     for (size_t i = 0; i < trades.size(); i += 2) {
-      const auto& trade = trades[i];
-      totalExecuted += trade.size_;
+      const auto& passiveTrade = trades[i];
+      const auto& aggressiveTrade = trades[i + 1];
+
+      totalExecuted += aggressiveTrade.size_;
+
+      // Send fill notification to passive order owner
+      sendPassiveFillNotification(passiveTrade.orderId_, passiveTrade.size_,
+                                  passiveTrade.price_);
 
       // Add STP trade message
-      STPMessage stpMsg(trade.size_, trade.price_, order.side);
+      STPMessage stpMsg(aggressiveTrade.size_, aggressiveTrade.price_, order.side);
       feeds.stpMessages.emplace_back(stpMsg);
       publishSTPToNetwork(stpMsg);
     }
@@ -207,7 +248,7 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
   if (totalExecuted > 0 && remainder > 0) {
     // Partial fill
     feeds.orderHandlerMessages.emplace_back(
-        OrderHandlerMessageType::PARTIAL_FILL, totalExecuted,
+        OrderHandlerMessageType::PARTIAL_FILL, orderId, totalExecuted,
         (result.second.has_value() && !result.second->empty())
             ? (*result.second)[0].price_
             : order.price,
@@ -215,14 +256,14 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
   } else if (totalExecuted > 0) {
     // Complete fill
     feeds.orderHandlerMessages.emplace_back(
-        OrderHandlerMessageType::FILL, totalExecuted,
+        OrderHandlerMessageType::FILL, orderId, totalExecuted,
         (result.second.has_value() && !result.second->empty())
             ? (*result.second)[0].price_
             : order.price);
   } else {
     // No fill - order posted to book (ACK)
     feeds.orderHandlerMessages.emplace_back(OrderHandlerMessageType::ACK,
-                                           order.size, order.price);
+                                           orderId, order.size, order.price);
   }
 
   // Add MarketData message for remainder posted to book

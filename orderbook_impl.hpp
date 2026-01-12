@@ -28,13 +28,7 @@ std::pair<ack, std::optional<TradesType>> BookSide<Container>::processEvent(cons
   }
 }
 
-template <typename BidContainer, typename AskContainer>
-OrderBook<BidContainer, AskContainer>::OrderBook(const OrderBook& rhs)
-    : bidSide_{rhs.bidSide_}, askSide_{rhs.askSide_} {}
-
-template <typename BidContainer, typename AskContainer>
-OrderBook<BidContainer, AskContainer>::OrderBook(OrderBook&& rhs)
-    : bidSide_{std::move(rhs.bidSide_)}, askSide_{std::move(rhs.askSide_)} {}
+// Copy and move constructors are declared in header file
 
 template <typename BidContainer, typename AskContainer>
 OrderBook<BidContainer, AskContainer>::OrderBook() {

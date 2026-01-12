@@ -107,8 +107,8 @@ class OrderBook {
   // const std::string input_file = "GOOG_2012-06-21_34200000_57600000_message_1.csv";
 
   OrderBook();
-  OrderBook(const OrderBook&);
-  OrderBook(OrderBook&&);
+  OrderBook(const OrderBook&) = delete;  // Cannot copy unique_ptrs
+  OrderBook(OrderBook&&) = default;  // Move is fine
 
   void replay(std::string);
 

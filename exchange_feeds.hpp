@@ -26,14 +26,16 @@ enum class OrderHandlerMessageType {
 // OrderHandler feed message
 struct OrderHandlerMessage {
   OrderHandlerMessageType type;
+  unsigned long orderId;       // Order ID for tracking
   unsigned long size;          // Size filled or posted
   long price;                  // Price of fill or posted order
   unsigned long remainderSize; // For partial fills
   std::string reason;          // For rejects
 
-  OrderHandlerMessage(OrderHandlerMessageType t, unsigned long sz = 0,
-                     long p = 0, unsigned long rem = 0, std::string r = "")
-      : type(t), size(sz), price(p), remainderSize(rem), reason(r) {}
+  OrderHandlerMessage(OrderHandlerMessageType t, unsigned long oid = 0,
+                     unsigned long sz = 0, long p = 0, unsigned long rem = 0,
+                     std::string r = "")
+      : type(t), orderId(oid), size(sz), price(p), remainderSize(rem), reason(r) {}
 };
 
 // STP (trade) feed message
@@ -59,15 +61,15 @@ inline void printOrderHandlerMessage(const OrderHandlerMessage& msg, std::ostrea
 
   switch (msg.type) {
     case OrderHandlerMessageType::ACK:
-      os << "ACK: Order accepted, " << msg.size << " shares @ $"
+      os << "ACK: OrderID=" << msg.orderId << ", " << msg.size << " shares @ $"
          << (msg.price / 10000.0);
       break;
     case OrderHandlerMessageType::FILL:
-      os << "FILL: Complete fill, " << msg.size << " shares @ $"
+      os << "FILL: OrderID=" << msg.orderId << ", " << msg.size << " shares @ $"
          << (msg.price / 10000.0);
       break;
     case OrderHandlerMessageType::PARTIAL_FILL:
-      os << "PARTIAL_FILL: " << msg.size << " shares filled @ $"
+      os << "PARTIAL_FILL: OrderID=" << msg.orderId << ", " << msg.size << " shares filled @ $"
          << (msg.price / 10000.0) << ", " << msg.remainderSize
          << " shares posted";
       break;

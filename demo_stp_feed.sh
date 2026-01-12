@@ -55,7 +55,7 @@ echo "  TRADING SIMULATION"
 echo "========================================"
 echo ""
 
-# Client 1: Market Maker (provides liquidity)
+# Client 1: Market Maker (provides liquidity and stays connected)
 echo "=== CLIENT 1: Market Maker ==="
 echo "Adding liquidity to both sides of the book..."
 echo ""
@@ -69,14 +69,16 @@ echo ""
     echo "limit,150,58050000,S,marketmaker"
     sleep 0.5
     echo "limit,150,57900000,B,marketmaker"
-    sleep 1
-} | ./build/bin/order_client 127.0.0.1 10000 > /tmp/maker_output.txt 2>&1 &
+    # Stay connected to receive passive fills
+    sleep 10
+} | ./build/bin/order_client_async 127.0.0.1 10000 > /tmp/maker_output.txt 2>&1 &
 MAKER_PID=$!
 
-sleep 3
+sleep 4
 
-echo "Market Maker Orders:"
-grep "<<" /tmp/maker_output.txt | sed 's/<< /  Response: /'
+echo "Market Maker Orders (posted to book):"
+grep -E "^>>    (limit|market)|^   (limit|market)" /tmp/maker_output.txt | sed 's/^>>    /   /' | sed 's/^   /  Sent:     /'
+grep "^>> << ACK" /tmp/maker_output.txt | sed 's/^>> << /  Received: /'
 echo ""
 
 # Client 2: Aggressive Trader (crosses the spread)
@@ -85,7 +87,7 @@ echo "Taking liquidity with market orders..."
 echo ""
 
 {
-    sleep 1
+    sleep 2
     echo "market,75,0,B,trader1"
     sleep 0.5
     echo "market,50,0,S,trader1"
@@ -94,13 +96,19 @@ echo ""
     sleep 0.5
     echo "limit,80,58025000,S,trader1"
     sleep 1
-} | ./build/bin/order_client 127.0.0.1 10000 > /tmp/trader_output.txt 2>&1 &
+} | ./build/bin/order_client_async 127.0.0.1 10000 > /tmp/trader_output.txt 2>&1 &
 TRADER_PID=$!
 
 sleep 3
 
+# Display order book states (captured from exchange log)
+echo ""
+grep -B 1 -A 13 "ORDER BOOK STATE" /tmp/exchange_output.txt
+echo ""
+
 echo "Aggressive Trader Orders:"
-grep "<<" /tmp/trader_output.txt | sed 's/<< /  Response: /'
+grep -E "^>>    (limit|market)|^   (limit|market)" /tmp/trader_output.txt | sed 's/^>>    /   /' | sed 's/^   /  Sent:     /'
+grep "^>> << " /tmp/trader_output.txt | sed 's/^>> << /  Received: /'
 echo ""
 
 # Let everything settle
@@ -120,12 +128,23 @@ echo "=== TRADES EXECUTED (STP Feed) ==="
 cat /tmp/stp_output.txt | grep "TRADE"
 echo ""
 
-echo "=== MARKET MAKER RESPONSES ==="
-grep "<<" /tmp/maker_output.txt
+echo "=== MARKET MAKER FULL TRANSCRIPT ==="
+echo "Orders sent:"
+grep -E "^>>    (limit|market)|^   (limit|market)" /tmp/maker_output.txt | sed 's/^>>    /   /' | sed 's/^   /  /'
+echo ""
+echo "Initial responses (synchronous ACKs):"
+grep "^>> << ACK" /tmp/maker_output.txt | sed 's/^>> << /  /'
+echo ""
+echo "Passive fill notifications (asynchronous):"
+grep "^<< PARTIAL_FILL\|^<< FILL" /tmp/maker_output.txt | sed 's/^<< /  /'
 echo ""
 
-echo "=== AGGRESSIVE TRADER RESPONSES ==="
-grep "<<" /tmp/trader_output.txt
+echo "=== AGGRESSIVE TRADER FULL TRANSCRIPT ==="
+echo "Orders sent:"
+grep -E "^>>    (limit|market)|^   (limit|market)" /tmp/trader_output.txt | sed 's/^>>    /   /' | sed 's/^   /  /'
+echo ""
+echo "Responses received:"
+grep "^>> << " /tmp/trader_output.txt | sed 's/^>> << /  /'
 echo ""
 
 # Cleanup

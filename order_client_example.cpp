@@ -63,6 +63,9 @@ int main(int argc, char** argv) {
       continue;
     }
 
+    // Echo the order being sent
+    std::cout << "   " << line << std::endl;
+
     // Send order to server
     line += '\n';
     ssize_t sent = send(sock, line.c_str(), line.length(), 0);

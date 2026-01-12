@@ -18,9 +18,12 @@
 
 namespace Exchange {
 
+// Connection identifier (socket file descriptor)
+using ConnectionId = int;
+
 // Callback type for processing orders
-// Takes order string, returns response string
-using OrderCallback = std::function<std::string(const std::string&)>;
+// Takes connection ID and order string, returns response string
+using OrderCallback = std::function<std::string(ConnectionId, const std::string&)>;
 
 // TCP server for receiving orders and sending responses
 class TCPOrderHandler {
@@ -126,6 +129,26 @@ class TCPOrderHandler {
     return clientThreads_.size();
   }
 
+  // Send async message to a specific connection
+  // Returns true if message was sent, false if connection not found
+  bool sendAsyncMessage(ConnectionId connId, const std::string& message) {
+    std::lock_guard<std::mutex> lock(clientsMutex_);
+
+    // Check if connection still exists
+    if (clientThreads_.find(connId) == clientThreads_.end()) {
+      return false;
+    }
+
+    // Send message to the client
+    std::string msg = message;
+    if (!msg.empty() && msg.back() != '\n') {
+      msg += '\n';
+    }
+
+    ssize_t sent = send(connId, msg.c_str(), msg.length(), MSG_NOSIGNAL);
+    return sent > 0;
+  }
+
  private:
   void acceptLoop() {
     while (running_) {
@@ -187,8 +210,8 @@ class TCPOrderHandler {
           continue;
         }
 
-        // Process order and get response
-        std::string response = orderCallback_(line);
+        // Process order and get response (pass connection ID)
+        std::string response = orderCallback_(clientSocket, line);
 
         // Send response back to client
         if (!response.empty()) {
