@@ -22,6 +22,10 @@ namespace Exchange {
 // Callback type for sending async messages to connections
 using AsyncMessageCallback = std::function<bool(ConnectionId, const std::string&)>;
 
+// Callback type for post-order notifications (called after each order is processed)
+// Parameters: orderStr (the order that was processed), response (the response sent)
+using PostOrderCallback = std::function<void(const std::string&, const std::string&)>;
+
 // Simulator mode selection
 enum class SimulatorMode {
   HISTORICAL,  // Pass-through LOBSTER event processing
@@ -148,6 +152,11 @@ class ExchangeSimulator {
     asyncMessageCallback_ = callback;
   }
 
+  // Set callback for post-order notifications (e.g., to print order book after each order)
+  void setPostOrderCallback(PostOrderCallback callback) {
+    postOrderCallback_ = callback;
+  }
+
   // Start OrderHandler server (order submission on TCP)
   bool startOrderHandlerFeed(int port = 10000) {
     static_assert(Mode == SimulatorMode::LIVE,
@@ -216,6 +225,7 @@ class ExchangeSimulator {
   std::unique_ptr<TCPFeedServer> stpServer_;  // TCP server for STP feed
   std::unique_ptr<TCPOrderHandler> orderHandler_;  // TCP server for order submission
   AsyncMessageCallback asyncMessageCallback_;  // Callback for async notifications
+  PostOrderCallback postOrderCallback_;  // Callback after each order is processed
   std::unordered_map<unsigned long, unsigned long> orderRemainingSize_;  // Track unfilled order sizes
 
   // Helper to publish STP message to network
@@ -299,7 +309,14 @@ class ExchangeSimulator {
       }
     }
 
-    return response.str();
+    std::string responseStr = response.str();
+
+    // Call post-order callback if set (e.g., to print order book)
+    if (postOrderCallback_) {
+      postOrderCallback_(orderStr, responseStr);
+    }
+
+    return responseStr;
   }
 
   // LIVE mode conversion functions

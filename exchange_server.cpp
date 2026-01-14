@@ -44,6 +44,14 @@ int main(int argc, char** argv) {
   signal(SIGINT, signalHandler);
   signal(SIGTERM, signalHandler);
 
+  // Set callback to print order book after each order
+  exchange.setPostOrderCallback([&exchange](const std::string& orderStr, const std::string& response) {
+    std::cout << "\n" << std::string(50, '-') << std::endl;
+    std::cout << "Order: " << orderStr << std::endl;
+    std::cout << "Response: " << response;
+    exchange.printBook(std::cout, 5);
+  });
+
   // Start network feeds
   std::cout << "Starting network feeds..." << std::endl;
   std::cout << "  OrderHandler: Port " << orderPort << " (order submission)" << std::endl;
@@ -77,34 +85,13 @@ int main(int argc, char** argv) {
 
   // Main loop - just wait for shutdown signal
   while (running) {
-    std::this_thread::sleep_for(std::chrono::seconds(1));
+    std::this_thread::sleep_for(std::chrono::seconds(30));
 
     // Periodically show connection status
-    static int counter = 0;
-    counter++;
-
-    // Print book snapshot after 4 seconds (after maker posts orders, before trader starts)
-    if (counter == 4) {
-      std::cout << "\n" << std::string(50, '=') << std::endl;
-      std::cout << "ORDER BOOK STATE (after Market Maker posts orders)" << std::endl;
-      std::cout << std::string(50, '=') << std::endl;
-      exchange.printBook(std::cout, 10);  // Show up to 10 levels
-    }
-
-    // Print book snapshot after 8 seconds (after aggressive trader finishes)
-    if (counter == 8) {
-      std::cout << "\n" << std::string(50, '=') << std::endl;
-      std::cout << "ORDER BOOK STATE (after Aggressive Trader)" << std::endl;
-      std::cout << std::string(50, '=') << std::endl;
-      exchange.printBook(std::cout, 10);  // Show up to 10 levels
-    }
-
-    if (counter % 30 == 0) {
-      int orderClients = exchange.getOrderHandlerClientCount();
-      int stpClients = exchange.getStpClientCount();
-      std::cout << "[Status] Connected clients - OrderHandler: " << orderClients
-                << ", STP: " << stpClients << std::endl;
-    }
+    int orderClients = exchange.getOrderHandlerClientCount();
+    int stpClients = exchange.getStpClientCount();
+    std::cout << "[Status] Connected clients - OrderHandler: " << orderClients
+              << ", STP: " << stpClients << std::endl;
   }
 
   std::cout << "\nShutting down exchange..." << std::endl;

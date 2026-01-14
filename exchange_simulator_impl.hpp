@@ -246,13 +246,16 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
   unsigned long remainder = order.size - totalExecuted;
 
   if (totalExecuted > 0 && remainder > 0) {
-    // Partial fill
+    // Partial fill - send PARTIAL_FILL for executed portion
     feeds.orderHandlerMessages.emplace_back(
         OrderHandlerMessageType::PARTIAL_FILL, orderId, totalExecuted,
         (result.second.has_value() && !result.second->empty())
             ? (*result.second)[0].price_
             : order.price,
         remainder);
+    // Also send ACK for the remainder now resting on the book
+    feeds.orderHandlerMessages.emplace_back(OrderHandlerMessageType::ACK,
+                                           orderId, remainder, order.price);
   } else if (totalExecuted > 0) {
     // Complete fill
     feeds.orderHandlerMessages.emplace_back(
