@@ -287,7 +287,13 @@ class ExchangeSimulator {
 
   // Process order received from network and format response
   std::string processOrderFromNetwork(ConnectionId connId, const std::string& orderStr) {
-    auto feeds = processLiveOrderWithFeeds(connId, orderStr);
+    ExchangeFeedMessages feeds;
+    try {
+      feeds = processLiveOrderWithFeeds(connId, orderStr);
+    } catch (const std::exception& e) {
+      // Return REJECT for malformed orders instead of crashing
+      return std::string("REJECT,") + e.what() + "\n";
+    }
 
     // Format OrderHandler response (multiple messages separated by newlines)
     std::ostringstream response;
