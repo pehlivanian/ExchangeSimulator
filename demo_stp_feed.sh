@@ -101,11 +101,6 @@ TRADER_PID=$!
 
 sleep 3
 
-# Display order book states (captured from exchange log)
-echo ""
-grep -B 1 -A 13 "ORDER BOOK STATE" /tmp/exchange_output.txt
-echo ""
-
 echo "Aggressive Trader Orders:"
 grep -E "^>>    (limit|market)|^   (limit|market)" /tmp/trader_output.txt | sed 's/^>>    /   /' | sed 's/^   /  Sent:     /'
 grep -E "^>> << |^<< " /tmp/trader_output.txt | sed 's/^>> << /  Received: /' | sed 's/^<< /  Received: /'
@@ -120,8 +115,9 @@ echo "  RESULTS"
 echo "========================================"
 echo ""
 
-echo "=== EXCHANGE LOG ==="
-grep -E "(OrderHandler|STP|client connected)" /tmp/exchange_output.txt | head -20
+echo "=== ORDER BOOK UPDATES ==="
+# Show order book after each order (grep from Order: to the end of the book snapshot)
+grep -A 14 "^Order:" /tmp/exchange_output.txt | grep -v "^\[OrderHandler\]"
 echo ""
 
 echo "=== TRADES EXECUTED (STP Feed) ==="
