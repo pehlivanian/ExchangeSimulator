@@ -108,6 +108,52 @@ inline LiveOrder parseLiveOrder(const std::string& input) {
   return order;
 }
 
+// Represents a cancel request in LIVE mode
+struct CancelRequest {
+  unsigned long orderId;
+  std::string user;
+};
+
+// Parse a cancel request from input string
+// Expected format: "cancel,orderId,user"
+// Example: "cancel,1000,alice"
+inline CancelRequest parseCancelRequest(const std::string& input) {
+  auto tokens = Utils::split(input, ',');
+
+  if (tokens.size() != 3) {
+    throw std::invalid_argument(
+        "Invalid cancel format. Expected: cancel,orderId,user");
+  }
+
+  CancelRequest req;
+
+  // Verify it starts with "cancel"
+  std::string cmd = tokens[0];
+  cmd.erase(0, cmd.find_first_not_of(" \t\n\r"));
+  cmd.erase(cmd.find_last_not_of(" \t\n\r") + 1);
+  if (cmd != "cancel") {
+    throw std::invalid_argument("Expected 'cancel' command");
+  }
+
+  // Parse order ID
+  try {
+    req.orderId = std::stoul(tokens[1]);
+  } catch (const std::exception& e) {
+    throw std::invalid_argument("Invalid order ID: " + tokens[1]);
+  }
+
+  // Parse user
+  req.user = tokens[2];
+  req.user.erase(0, req.user.find_first_not_of(" \t\n\r"));
+  req.user.erase(req.user.find_last_not_of(" \t\n\r") + 1);
+
+  if (req.user.empty()) {
+    throw std::invalid_argument("User cannot be empty");
+  }
+
+  return req;
+}
+
 }  // namespace Exchange
 
 #endif  // __LIVE_ORDER_HPP__

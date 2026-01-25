@@ -209,8 +209,8 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
     state_.recordOrder(orderId, order.user);
   }
 
-  // Track the initial size for this order (for passive fill tracking)
-  orderRemainingSize_[orderId] = order.size;
+  // Track order details for passive fill tracking and cancellation
+  orderDetails_[orderId] = {order.size, order.price, order.side};
 
   Message::eventLOBSTER insert = createInsertEvent(
       state_.getNextSeqNum(), state_.getNextTimestamp(), orderId, order.size,
@@ -276,6 +276,61 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
         order.price, order.side);
     feeds.marketDataMessages.emplace_back(remainderInsert);
   }
+
+  return feeds;
+}
+
+// LIVE mode: Process cancel request
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+ExchangeFeedMessages
+ExchangeSimulator<BidContainer, AskContainer, Mode>::processCancelRequest(
+    ConnectionId connId, const std::string& input) {
+  static_assert(Mode == SimulatorMode::LIVE,
+                "processCancelRequest only available in LIVE mode");
+
+  ExchangeFeedMessages feeds;
+  CancelRequest req = parseCancelRequest(input);
+
+  // Check if order exists in our tracking
+  auto detailsIt = orderDetails_.find(req.orderId);
+  if (detailsIt == orderDetails_.end()) {
+    feeds.orderHandlerMessages.emplace_back(
+        OrderHandlerMessageType::REJECT, 0, 0, 0, 0, "Order not found");
+    return feeds;
+  }
+
+  // Verify user authorization
+  auto userOpt = state_.getUser(req.orderId);
+  if (!userOpt.has_value() || *userOpt != req.user) {
+    feeds.orderHandlerMessages.emplace_back(
+        OrderHandlerMessageType::REJECT, 0, 0, 0, 0, "Not authorized");
+    return feeds;
+  }
+
+  // Get order details before removal
+  const auto& details = detailsIt->second;
+  unsigned long cancelledSize = details.size;
+  long price = details.price;
+  char side = details.side;
+
+  // Create DELETE event (type 3) to remove from order book
+  Message::eventLOBSTER deleteEvent = createDeleteEvent(
+      state_.getNextSeqNum(), state_.getNextTimestamp(),
+      req.orderId, cancelledSize, price, side);
+
+  // Process the delete through the order book
+  book_.processEvent(deleteEvent);
+
+  // Clean up tracking
+  orderDetails_.erase(detailsIt);
+  state_.removeOrder(req.orderId);
+
+  // Return success response
+  feeds.orderHandlerMessages.emplace_back(
+      OrderHandlerMessageType::CANCEL_ACK, req.orderId, cancelledSize, price);
+
+  // Add MarketData message for the cancellation
+  feeds.marketDataMessages.emplace_back(deleteEvent);
 
   return feeds;
 }

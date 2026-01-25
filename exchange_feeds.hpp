@@ -20,7 +20,8 @@ enum class OrderHandlerMessageType {
   ACK,           // Order accepted and in book
   FILL,          // Complete fill
   PARTIAL_FILL,  // Partial fill with remainder posted
-  REJECT         // Order rejected
+  REJECT,        // Order rejected
+  CANCEL_ACK     // Order cancelled
 };
 
 // OrderHandler feed message
@@ -75,6 +76,10 @@ inline void printOrderHandlerMessage(const OrderHandlerMessage& msg, std::ostrea
       break;
     case OrderHandlerMessageType::REJECT:
       os << "REJECT: " << msg.reason;
+      break;
+    case OrderHandlerMessageType::CANCEL_ACK:
+      os << "CANCEL_ACK: OrderID=" << msg.orderId << ", " << msg.size << " shares @ $"
+         << (msg.price / 10000.0);
       break;
   }
   os << std::endl;

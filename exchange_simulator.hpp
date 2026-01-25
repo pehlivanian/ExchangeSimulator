@@ -62,6 +62,9 @@ class ExchangeSimulator {
   // LIVE mode: Process order with connection tracking for async fill notifications
   ExchangeFeedMessages processLiveOrderWithFeeds(ConnectionId connId, const std::string& input);
 
+  // LIVE mode: Process cancel request
+  ExchangeFeedMessages processCancelRequest(ConnectionId connId, const std::string& input);
+
   // HISTORICAL mode: Process LOBSTER event directly
   AckTrades processEvent(const Message::eventLOBSTER& event);
 
@@ -226,7 +229,14 @@ class ExchangeSimulator {
   std::unique_ptr<TCPOrderHandler> orderHandler_;  // TCP server for order submission
   AsyncMessageCallback asyncMessageCallback_;  // Callback for async notifications
   PostOrderCallback postOrderCallback_;  // Callback after each order is processed
-  std::unordered_map<unsigned long, unsigned long> orderRemainingSize_;  // Track unfilled order sizes
+
+  // Track details of resting orders for cancellation and passive fill notifications
+  struct OrderDetails {
+    unsigned long size;
+    long price;
+    char side;
+  };
+  std::unordered_map<unsigned long, OrderDetails> orderDetails_;
 
   // Helper to publish STP message to network
   void publishSTPToNetwork(const STPMessage& msg) {
@@ -246,12 +256,12 @@ class ExchangeSimulator {
     }
 
     // Check if we're tracking this order
-    auto remainingIt = orderRemainingSize_.find(orderId);
-    if (remainingIt == orderRemainingSize_.end()) {
+    auto detailsIt = orderDetails_.find(orderId);
+    if (detailsIt == orderDetails_.end()) {
       return;  // Order not tracked (might be old or from historical mode)
     }
 
-    unsigned long remainingSize = remainingIt->second;
+    unsigned long remainingSize = detailsIt->second.size;
     if (fillSize > remainingSize) {
       fillSize = remainingSize;  // Safety check
     }
@@ -272,13 +282,13 @@ class ExchangeSimulator {
     if (fullyFilled) {
       msg << "FILL," << orderId << "," << fillSize << "," << fillPrice;
       // Remove from tracking
-      orderRemainingSize_.erase(remainingIt);
+      orderDetails_.erase(detailsIt);
       state_.removeOrder(orderId);
     } else {
       msg << "PARTIAL_FILL," << orderId << "," << fillSize << "," << fillPrice
           << "," << remainingSize;
       // Update remaining size
-      remainingIt->second = remainingSize;
+      detailsIt->second.size = remainingSize;
     }
 
     // Send async notification
@@ -289,7 +299,12 @@ class ExchangeSimulator {
   std::string processOrderFromNetwork(ConnectionId connId, const std::string& orderStr) {
     ExchangeFeedMessages feeds;
     try {
-      feeds = processLiveOrderWithFeeds(connId, orderStr);
+      // Check if this is a cancel request
+      if (orderStr.rfind("cancel,", 0) == 0) {
+        feeds = processCancelRequest(connId, orderStr);
+      } else {
+        feeds = processLiveOrderWithFeeds(connId, orderStr);
+      }
     } catch (const std::exception& e) {
       // Return REJECT for malformed orders instead of crashing
       return std::string("REJECT,") + e.what() + "\n";
@@ -311,6 +326,9 @@ class ExchangeSimulator {
           break;
         case OrderHandlerMessageType::REJECT:
           response << "REJECT," << msg.reason << "\n";
+          break;
+        case OrderHandlerMessageType::CANCEL_ACK:
+          response << "CANCEL_ACK," << msg.orderId << "," << msg.size << "," << msg.price << "\n";
           break;
       }
     }
