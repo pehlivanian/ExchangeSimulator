@@ -20,22 +20,7 @@ AckTrades ExchangeSimulator<BidContainer, AskContainer, Mode>::processInput(
     const std::string& input) {
   if constexpr (Mode == SimulatorMode::HISTORICAL) {
     // Parse LOBSTER CSV line and process
-    // For HISTORICAL mode, expect input like:
-    // "34200.123456,1,1001234567,100,500000,1"
-    auto tokens = Utils::split(input, ',');
-    if (tokens.size() != 6) {
-      throw std::invalid_argument("Invalid LOBSTER format");
-    }
-
-    Message::eventLOBSTER event;
-    event.time_ = std::stod(tokens[0]);
-    event.eventType_ = std::stoi(tokens[1]);
-    event.orderId_ = std::stoul(tokens[2]);
-    event.size_ = std::stoul(tokens[3]);
-    event.price_ = std::stol(tokens[4]);
-    int direction = std::stoi(tokens[5]);
-    event.direction_ = (direction == 1) ? 'B' : 'S';
-
+    auto event = Utils::parseLobsterLine(input);
     return book_.processEvent(event);
 
   } else {
@@ -209,8 +194,16 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processLiveOrderWithFeeds(
     state_.recordOrder(orderId, order.user);
   }
 
-  // Track order details for passive fill tracking and cancellation
-  orderDetails_[orderId] = {order.size, order.price, order.side};
+  // Calculate expiry time
+  auto now = std::chrono::system_clock::now();
+  double currentTime = std::chrono::duration<double>(now.time_since_epoch()).count();
+  double expiryTime = currentTime + order.ttl;
+
+  // Track order details for passive fill tracking, cancellation, and TTL
+  {
+    std::lock_guard<std::mutex> lock(orderDetailsMutex_);
+    orderDetails_[orderId] = {order.size, order.price, order.side, expiryTime};
+  }
 
   Message::eventLOBSTER insert = createInsertEvent(
       state_.getNextSeqNum(), state_.getNextTimestamp(), orderId, order.size,
@@ -291,6 +284,8 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processCancelRequest(
   ExchangeFeedMessages feeds;
   CancelRequest req = parseCancelRequest(input);
 
+  std::lock_guard<std::mutex> lock(orderDetailsMutex_);
+
   // Check if order exists in our tracking
   auto detailsIt = orderDetails_.find(req.orderId);
   if (detailsIt == orderDetails_.end()) {
@@ -331,6 +326,132 @@ ExchangeSimulator<BidContainer, AskContainer, Mode>::processCancelRequest(
 
   // Add MarketData message for the cancellation
   feeds.marketDataMessages.emplace_back(deleteEvent);
+
+  return feeds;
+}
+
+// LIVE mode: Process modify (cancel-replace) request
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+ExchangeFeedMessages
+ExchangeSimulator<BidContainer, AskContainer, Mode>::processModifyRequest(
+    ConnectionId connId, const std::string& input) {
+  static_assert(Mode == SimulatorMode::LIVE,
+                "processModifyRequest only available in LIVE mode");
+
+  ExchangeFeedMessages feeds;
+  ModifyRequest req = parseModifyRequest(input);
+
+  std::lock_guard<std::mutex> lock(orderDetailsMutex_);
+
+  // Check if order exists in our tracking
+  auto detailsIt = orderDetails_.find(req.orderId);
+  if (detailsIt == orderDetails_.end()) {
+    feeds.orderHandlerMessages.emplace_back(
+        OrderHandlerMessageType::REJECT, 0, 0, 0, 0, "Order not found");
+    return feeds;
+  }
+
+  // Verify user authorization
+  auto userOpt = state_.getUser(req.orderId);
+  if (!userOpt.has_value() || *userOpt != req.user) {
+    feeds.orderHandlerMessages.emplace_back(
+        OrderHandlerMessageType::REJECT, 0, 0, 0, 0, "Not authorized");
+    return feeds;
+  }
+
+  // Get old order details before removal
+  const auto& oldDetails = detailsIt->second;
+  unsigned long oldSize = oldDetails.size;
+  long oldPrice = oldDetails.price;
+  char side = oldDetails.side;
+  double remainingTTL = oldDetails.expiryTime;  // Preserve expiry time
+
+  // Create DELETE event (type 3) to remove old order from book
+  Message::eventLOBSTER deleteEvent = createDeleteEvent(
+      state_.getNextSeqNum(), state_.getNextTimestamp(),
+      req.orderId, oldSize, oldPrice, side);
+  book_.processEvent(deleteEvent);
+
+  // Clean up old order tracking
+  orderDetails_.erase(detailsIt);
+  auto oldConnId = state_.getConnection(req.orderId);
+  state_.removeOrder(req.orderId);
+
+  // Create new order with new order ID
+  unsigned long newOrderId = state_.getNextOrderId();
+  ConnectionId effectiveConnId = oldConnId.value_or(connId);
+  state_.recordOrder(newOrderId, req.user, effectiveConnId);
+
+  // Track new order details with preserved expiry time
+  orderDetails_[newOrderId] = {req.size, req.price, side, remainingTTL};
+
+  // Create INSERT event for new order
+  Message::eventLOBSTER insertEvent = createInsertEvent(
+      state_.getNextSeqNum(), state_.getNextTimestamp(),
+      newOrderId, req.size, req.price, side);
+
+  // Process the insert through the order book
+  auto result = book_.processEvent(insertEvent);
+  unsigned long totalExecuted = 0;
+
+  // Handle any crossing that occurs with the new price
+  if (result.second.has_value() && !result.second->empty()) {
+    const auto& trades = *result.second;
+    for (size_t i = 0; i < trades.size(); i += 2) {
+      const auto& passiveTrade = trades[i];
+      const auto& aggressiveTrade = trades[i + 1];
+      totalExecuted += aggressiveTrade.size_;
+
+      // Send fill notification to passive order owner
+      // Need to unlock mutex temporarily for sendPassiveFillNotification
+      // Since we already have details, handle inline
+      auto passiveDetailsIt = orderDetails_.find(passiveTrade.orderId_);
+      if (passiveDetailsIt != orderDetails_.end()) {
+        unsigned long passiveRemaining = passiveDetailsIt->second.size;
+        unsigned long fillSize = passiveTrade.size_;
+        if (fillSize > passiveRemaining) fillSize = passiveRemaining;
+        passiveRemaining -= fillSize;
+
+        auto passiveConnIdOpt = state_.getConnection(passiveTrade.orderId_);
+
+        if (passiveRemaining == 0) {
+          orderDetails_.erase(passiveDetailsIt);
+          state_.removeOrder(passiveTrade.orderId_);
+        } else {
+          passiveDetailsIt->second.size = passiveRemaining;
+        }
+
+        if (asyncMessageCallback_ && passiveConnIdOpt.has_value()) {
+          std::ostringstream passiveMsg;
+          if (passiveRemaining == 0) {
+            passiveMsg << "FILL," << passiveTrade.orderId_ << "," << fillSize << "," << passiveTrade.price_;
+          } else {
+            passiveMsg << "PARTIAL_FILL," << passiveTrade.orderId_ << "," << fillSize << "," << passiveTrade.price_ << "," << passiveRemaining;
+          }
+          asyncMessageCallback_(*passiveConnIdOpt, passiveMsg.str());
+        }
+      }
+
+      // Add STP trade message
+      STPMessage stpMsg(aggressiveTrade.size_, aggressiveTrade.price_, side == 'B' ? 'B' : 'S');
+      feeds.stpMessages.emplace_back(stpMsg);
+      publishSTPToNetwork(stpMsg);
+    }
+  }
+
+  // Update new order tracking if partially filled
+  unsigned long remainder = req.size - totalExecuted;
+  if (remainder == 0) {
+    orderDetails_.erase(newOrderId);
+    state_.removeOrder(newOrderId);
+  } else if (totalExecuted > 0) {
+    orderDetails_[newOrderId].size = remainder;
+  }
+
+  // Return MODIFY_ACK response
+  // remainderSize field is repurposed to hold newOrderId
+  feeds.orderHandlerMessages.emplace_back(
+      OrderHandlerMessageType::MODIFY_ACK, req.orderId, req.size, req.price, newOrderId);
 
   return feeds;
 }
@@ -457,6 +578,104 @@ bool ExchangeSimulator<BidContainer, AskContainer, Mode>::crosses(
   } else {
     // Sell order crosses if price <= best bid
     return orderPrice <= oppositePrice;
+  }
+}
+
+// Start expiration checker background thread
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+void ExchangeSimulator<BidContainer, AskContainer, Mode>::startExpirationChecker() {
+  if constexpr (Mode == SimulatorMode::LIVE) {
+    if (expirationRunning_.load()) {
+      return;  // Already running
+    }
+    expirationRunning_.store(true);
+    expirationThread_ = std::thread([this]() {
+      while (expirationRunning_.load()) {
+        checkExpiredOrders();
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+      }
+    });
+  }
+}
+
+// Stop expiration checker background thread
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+void ExchangeSimulator<BidContainer, AskContainer, Mode>::stopExpirationChecker() {
+  if constexpr (Mode == SimulatorMode::LIVE) {
+    if (!expirationRunning_.load()) {
+      return;  // Not running
+    }
+    expirationRunning_.store(false);
+    if (expirationThread_.joinable()) {
+      expirationThread_.join();
+    }
+  }
+}
+
+// Check and expire orders (runs in background thread)
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+void ExchangeSimulator<BidContainer, AskContainer, Mode>::checkExpiredOrders() {
+  if constexpr (Mode == SimulatorMode::LIVE) {
+    auto now = std::chrono::system_clock::now();
+    double currentTime = std::chrono::duration<double>(now.time_since_epoch()).count();
+
+    // Collect expired order IDs
+    std::vector<unsigned long> expiredOrders;
+    {
+      std::lock_guard<std::mutex> lock(orderDetailsMutex_);
+      for (const auto& [orderId, details] : orderDetails_) {
+        if (currentTime >= details.expiryTime) {
+          expiredOrders.push_back(orderId);
+        }
+      }
+    }
+
+    // Expire each order
+    for (unsigned long orderId : expiredOrders) {
+      expireOrder(orderId);
+    }
+  }
+}
+
+// Expire a single order
+template <typename BidContainer, typename AskContainer, SimulatorMode Mode>
+void ExchangeSimulator<BidContainer, AskContainer, Mode>::expireOrder(unsigned long orderId) {
+  if constexpr (Mode == SimulatorMode::LIVE) {
+    std::lock_guard<std::mutex> lock(orderDetailsMutex_);
+
+    // Check if order still exists (might have been filled or cancelled)
+    auto detailsIt = orderDetails_.find(orderId);
+    if (detailsIt == orderDetails_.end()) {
+      return;
+    }
+
+    // Get order details
+    const auto& details = detailsIt->second;
+    unsigned long expiredSize = details.size;
+    long price = details.price;
+    char side = details.side;
+
+    // Create DELETE event to remove from order book
+    Message::eventLOBSTER deleteEvent = createDeleteEvent(
+        state_.getNextSeqNum(), state_.getNextTimestamp(),
+        orderId, expiredSize, price, side);
+
+    // Process the delete through the order book
+    book_.processEvent(deleteEvent);
+
+    // Get connection ID for notification
+    auto connIdOpt = state_.getConnection(orderId);
+
+    // Clean up tracking
+    orderDetails_.erase(detailsIt);
+    state_.removeOrder(orderId);
+
+    // Send EXPIRED notification to order owner
+    if (asyncMessageCallback_ && connIdOpt.has_value()) {
+      std::ostringstream msg;
+      msg << "EXPIRED," << orderId << "," << expiredSize;
+      asyncMessageCallback_(*connIdOpt, msg.str());
+    }
   }
 }
 

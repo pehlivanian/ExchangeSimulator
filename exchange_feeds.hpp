@@ -21,7 +21,9 @@ enum class OrderHandlerMessageType {
   FILL,          // Complete fill
   PARTIAL_FILL,  // Partial fill with remainder posted
   REJECT,        // Order rejected
-  CANCEL_ACK     // Order cancelled
+  CANCEL_ACK,    // Order cancelled
+  MODIFY_ACK,    // Order modified (cancel-replace)
+  EXPIRED        // Order expired due to TTL
 };
 
 // OrderHandler feed message
@@ -37,6 +39,37 @@ struct OrderHandlerMessage {
                      unsigned long sz = 0, long p = 0, unsigned long rem = 0,
                      std::string r = "")
       : type(t), orderId(oid), size(sz), price(p), remainderSize(rem), reason(r) {}
+
+  // Serialize to wire format (used by TCP order handler)
+  std::string serialize() const {
+    std::ostringstream oss;
+    switch (type) {
+      case OrderHandlerMessageType::ACK:
+        oss << "ACK," << orderId << "," << size << "," << price;
+        break;
+      case OrderHandlerMessageType::FILL:
+        oss << "FILL," << orderId << "," << size << "," << price;
+        break;
+      case OrderHandlerMessageType::PARTIAL_FILL:
+        oss << "PARTIAL_FILL," << orderId << "," << size << "," << price
+            << "," << remainderSize;
+        break;
+      case OrderHandlerMessageType::REJECT:
+        oss << "REJECT," << reason;
+        break;
+      case OrderHandlerMessageType::CANCEL_ACK:
+        oss << "CANCEL_ACK," << orderId << "," << size << "," << price;
+        break;
+      case OrderHandlerMessageType::MODIFY_ACK:
+        oss << "MODIFY_ACK," << orderId << "," << size << "," << price
+            << "," << remainderSize;
+        break;
+      case OrderHandlerMessageType::EXPIRED:
+        oss << "EXPIRED," << orderId << "," << size;
+        break;
+    }
+    return oss.str();
+  }
 };
 
 // STP (trade) feed message
@@ -47,6 +80,14 @@ struct STPMessage {
 
   STPMessage(unsigned long sz, long p, char side)
       : size(sz), price(p), aggressor_side(side) {}
+
+  // Serialize to wire format (used by TCP STP feed)
+  std::string serialize() const {
+    std::ostringstream oss;
+    oss << "TRADE," << size << "," << price << ","
+        << (aggressor_side == 'B' ? "BUY" : "SELL");
+    return oss.str();
+  }
 };
 
 // MarketData feed message (LOBSTER events excluding trades)
@@ -80,6 +121,13 @@ inline void printOrderHandlerMessage(const OrderHandlerMessage& msg, std::ostrea
     case OrderHandlerMessageType::CANCEL_ACK:
       os << "CANCEL_ACK: OrderID=" << msg.orderId << ", " << msg.size << " shares @ $"
          << (msg.price / 10000.0);
+      break;
+    case OrderHandlerMessageType::MODIFY_ACK:
+      os << "MODIFY_ACK: OrderID=" << msg.orderId << ", " << msg.size << " shares @ $"
+         << (msg.price / 10000.0) << ", NewOrderID=" << msg.remainderSize;
+      break;
+    case OrderHandlerMessageType::EXPIRED:
+      os << "EXPIRED: OrderID=" << msg.orderId << ", " << msg.size << " shares";
       break;
   }
   os << std::endl;

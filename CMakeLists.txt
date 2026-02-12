@@ -71,17 +71,6 @@ target_link_libraries(order_client_async pthread)
 set_target_properties(order_client_async PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 #######
-# TESTING - Order Book Tests
+# TESTING
 #######
-# Set output directory for test executables
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
-
-# Build order book tests
-message(STATUS "Building order book tests")
-add_executable(tests tests.cpp)
-target_link_libraries(tests GTest::gtest GTest::gtest_main pthread)
-
-# Passive fills unit test
-add_executable(test_passive_fills_unit test_passive_fills_unit.cpp)
-target_link_libraries(test_passive_fills_unit pthread)
-set_target_properties(test_passive_fills_unit PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+add_subdirectory(tests)

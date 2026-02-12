@@ -1,11 +1,16 @@
 #ifndef __EXCHANGE_SIMULATOR_HPP__
 #define __EXCHANGE_SIMULATOR_HPP__
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -64,6 +69,9 @@ class ExchangeSimulator {
 
   // LIVE mode: Process cancel request
   ExchangeFeedMessages processCancelRequest(ConnectionId connId, const std::string& input);
+
+  // LIVE mode: Process modify (cancel-replace) request
+  ExchangeFeedMessages processModifyRequest(ConnectionId connId, const std::string& input);
 
   // HISTORICAL mode: Process LOBSTER event directly
   AckTrades processEvent(const Message::eventLOBSTER& event);
@@ -177,10 +185,15 @@ class ExchangeSimulator {
         return this->orderHandler_->sendAsyncMessage(connId, msg);
       });
     }
-    return orderHandler_->start();
+    bool started = orderHandler_->start();
+    if (started) {
+      startExpirationChecker();
+    }
+    return started;
   }
 
   void stopOrderHandlerFeed() {
+    stopExpirationChecker();
     if (orderHandler_) {
       orderHandler_->stop();
     }
@@ -218,11 +231,23 @@ class ExchangeSimulator {
 
   // Stop all network feeds
   void stopNetworkFeeds() {
+    stopExpirationChecker();
     stopOrderHandlerFeed();
     stopSTPFeed();
   }
 
+  // Start expiration checker background thread
+  void startExpirationChecker();
+
+  // Stop expiration checker background thread
+  void stopExpirationChecker();
+
  private:
+  // Check and expire orders (runs in background thread)
+  void checkExpiredOrders();
+
+  // Expire a single order
+  void expireOrder(unsigned long orderId);
   OrderBook<BidContainer, AskContainer> book_;
   OrderGeneratorState state_;  // Only used in LIVE mode
   std::unique_ptr<TCPFeedServer> stpServer_;  // TCP server for STP feed
@@ -230,21 +255,24 @@ class ExchangeSimulator {
   AsyncMessageCallback asyncMessageCallback_;  // Callback for async notifications
   PostOrderCallback postOrderCallback_;  // Callback after each order is processed
 
-  // Track details of resting orders for cancellation and passive fill notifications
+  // Track details of resting orders for cancellation, passive fill notifications, and TTL
   struct OrderDetails {
     unsigned long size;
     long price;
     char side;
+    double expiryTime;  // Time when order expires (seconds since epoch)
   };
   std::unordered_map<unsigned long, OrderDetails> orderDetails_;
+  mutable std::mutex orderDetailsMutex_;  // Thread safety for order details
+
+  // Expiration thread members
+  std::thread expirationThread_;
+  std::atomic<bool> expirationRunning_{false};
 
   // Helper to publish STP message to network
   void publishSTPToNetwork(const STPMessage& msg) {
     if (stpServer_) {
-      std::ostringstream oss;
-      oss << "TRADE," << msg.size << "," << msg.price << ","
-          << (msg.aggressor_side == 'B' ? "BUY" : "SELL");
-      stpServer_->broadcast(oss.str());
+      stpServer_->broadcast(msg.serialize());
     }
   }
 
@@ -254,6 +282,8 @@ class ExchangeSimulator {
     if (!asyncMessageCallback_) {
       return;  // No callback registered
     }
+
+    std::lock_guard<std::mutex> lock(orderDetailsMutex_);
 
     // Check if we're tracking this order
     auto detailsIt = orderDetails_.find(orderId);
@@ -300,8 +330,12 @@ class ExchangeSimulator {
     ExchangeFeedMessages feeds;
     try {
       // Check if this is a cancel request
-      if (orderStr.rfind("cancel,", 0) == 0) {
+      std::string lowerPrefix = orderStr.substr(0, std::min(orderStr.size(), (size_t)7));
+      std::transform(lowerPrefix.begin(), lowerPrefix.end(), lowerPrefix.begin(), ::tolower);
+      if (lowerPrefix.rfind("cancel,", 0) == 0) {
         feeds = processCancelRequest(connId, orderStr);
+      } else if (lowerPrefix.rfind("modify,", 0) == 0) {
+        feeds = processModifyRequest(connId, orderStr);
       } else {
         feeds = processLiveOrderWithFeeds(connId, orderStr);
       }
@@ -313,24 +347,7 @@ class ExchangeSimulator {
     // Format OrderHandler response (multiple messages separated by newlines)
     std::ostringstream response;
     for (const auto& msg : feeds.orderHandlerMessages) {
-      switch (msg.type) {
-        case OrderHandlerMessageType::ACK:
-          response << "ACK," << msg.orderId << "," << msg.size << "," << msg.price << "\n";
-          break;
-        case OrderHandlerMessageType::FILL:
-          response << "FILL," << msg.orderId << "," << msg.size << "," << msg.price << "\n";
-          break;
-        case OrderHandlerMessageType::PARTIAL_FILL:
-          response << "PARTIAL_FILL," << msg.orderId << "," << msg.size << "," << msg.price << ","
-                   << msg.remainderSize << "\n";
-          break;
-        case OrderHandlerMessageType::REJECT:
-          response << "REJECT," << msg.reason << "\n";
-          break;
-        case OrderHandlerMessageType::CANCEL_ACK:
-          response << "CANCEL_ACK," << msg.orderId << "," << msg.size << "," << msg.price << "\n";
-          break;
-      }
+      response << msg.serialize() << "\n";
     }
 
     std::string responseStr = response.str();

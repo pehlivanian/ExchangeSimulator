@@ -246,6 +246,26 @@ const char* read_mmap(const char* fn) {
   return mapped;
 }
 
+// Parse a single LOBSTER CSV line into an eventLOBSTER
+// Format: "time,eventType,orderId,size,price,direction"
+// direction: 1 = 'B' (buy), -1 = 'S' (sell)
+// seqNum must be provided by the caller
+Message::eventLOBSTER parseLobsterLine(const std::string& line, unsigned long seqNum = 0) {
+  auto tokens = split(line, ',');
+  if (tokens.size() != 6) {
+    throw std::invalid_argument("Invalid LOBSTER format: expected 6 fields");
+  }
+
+  float time = std::stof(tokens[0]);
+  short eventType = std::stoi(tokens[1]);
+  unsigned long orderId = std::stoul(tokens[2]);
+  unsigned int size = static_cast<unsigned int>(std::stoul(tokens[3]));
+  long price = std::stol(tokens[4]);
+  char direction = tokens[5] == "1" ? 'B' : 'S';
+
+  return Message::eventLOBSTER{seqNum, time, eventType, orderId, size, price, direction};
+}
+
 std::vector<Message::eventLOBSTER> readDataLOBSTER(const boost::filesystem::path& path) {
   /*
     struct eventLOBSTER {
@@ -268,18 +288,10 @@ std::vector<Message::eventLOBSTER> readDataLOBSTER(const boost::filesystem::path
   unsigned long seqNum = 0;
 
   while (std::getline(fh, line) and !eof) {
-    auto tokens = split(line, ',');
-
-    if (tokens.size() == 6) {
-      float time = std::stof(tokens[0]);
-      short eventType = std::stoi(tokens[1]);
-      unsigned long orderId = std::stoul(tokens[2]);
-      unsigned int size = static_cast<unsigned int>(std::stoul(tokens[3]));
-      long price = std::stol(tokens[4]);
-      char direction = tokens[5] == "1" ? 'B' : 'S';
-
-      Message::eventLOBSTER e = {++seqNum, time, eventType, orderId, size, price, direction};
-      res.push_back(e);
+    try {
+      res.push_back(parseLobsterLine(line, ++seqNum));
+    } catch (...) {
+      // Skip malformed lines (same behavior as before)
     }
   }
 
